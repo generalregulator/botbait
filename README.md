@@ -2,7 +2,16 @@
 
 <h1 align="center">🪤 BotBait</h1>
 
-
+<p align="center">
+  <a href="https://www.abuseipdb.com/user/365311">
+    <picture>
+      <source media="(prefers-color-scheme: dark)"
+        srcset="https://wsrv.nl/?url=www.abuseipdb.com/contributor/365311.svg&amp;bg=white&amp;output=png&amp;maxage=300">
+      <img src="https://www.abuseipdb.com/contributor/365311.svg"
+        alt="AbuseIPDB Contributor" width="230">
+    </picture>
+  </a>
+</p>
 
 **A hardened, dependency-free Go honeypot that lures IoT botnets, safely captures what they drop, and tells you about it in Telegram.**
 
