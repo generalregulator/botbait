@@ -172,3 +172,50 @@ func TestBase64WithoutShellContentIsNotDecoded(t *testing.T) {
 		}
 	}
 }
+
+func TestIPv4InHTTPMetadata(t *testing.T) {
+	const headers = "GET / HTTP/1.1\r\nHost: 192.0.2.10\r\n" +
+		"uSeR-aGeNt: Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36\r\n" +
+		"Sec-CH-UA-Full-Version-List: \"Chromium\";v=\"131.0.0.0\"\r\n"
+	for _, tc := range []struct {
+		name, tail string
+		want       []string
+	}{
+		{"browser only", "\r\n", nil},
+		{"same IP in body", "\r\nendpoint=131.0.0.0", []string{"131.0.0.0"}},
+		{"endpoint in header", "User-Agent: TestBot/1.2.3.4 (+http://203.0.113.9/info)\r\n\r\n", []string{"203.0.113.9"}},
+		{"longer build number", "\r\nbuild=1.2.3.4.5", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Extract(StripHostHeader(Normalize(headers + tc.tail)))
+			if !reflect.DeepEqual(got.IPs, tc.want) {
+				t.Fatalf("IPs = %v, want %v", got.IPs, tc.want)
+			}
+		})
+	}
+}
+
+func TestSelfRefererDoesNotReportSensor(t *testing.T) {
+	const head = "GET /HNAP1 HTTP/1.1\r\nHost: 192.0.2.10:5555\r\n"
+	const ref = "Referer: http://192.0.2.10:5555"
+	tests := []struct {
+		name, req string
+		ips, urls []string
+	}{
+		{"self", head + ref + "/\r\n\r\n", nil, nil},
+		{"referer before host", "GET / HTTP/1.1\n" + ref + "/\nHost: 192.0.2.10:5555\n\n", nil, nil},
+		{"default port", "GET / HTTP/1.1\nHost: 192.0.2.10\nReferer: http://192.0.2.10:80/\n\n", nil, nil},
+		{"external", head + "Referer: http://203.0.113.9/x\r\n", []string{"203.0.113.9"}, []string{"http://203.0.113.9/x"}},
+		{"different port", head + "Referer: http://192.0.2.10:8080/x\r\n", []string{"192.0.2.10"}, []string{"http://192.0.2.10:8080/x"}},
+		{"nested URL", head + ref + "/?next=http://203.0.113.9/x\r\n", []string{"203.0.113.9"}, []string{"http://203.0.113.9/x"}},
+		{"same URL in body", head + ref + "/\r\n\r\n" + ref + "/body", []string{"192.0.2.10"}, []string{"http://192.0.2.10:5555/body"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Extract(StripHostHeader(Normalize(tc.req)))
+			if !reflect.DeepEqual(got.IPs, tc.ips) || !reflect.DeepEqual(got.URLs, tc.urls) {
+				t.Fatalf("unexpected indicators: %+v", got)
+			}
+		})
+	}
+}
