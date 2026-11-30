@@ -22,7 +22,12 @@ var (
 
 	bareFetchRe = regexp.MustCompile(`(?i)\b(?:wget|curl)\b[^\n;|&]*?\s((?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?/[^\s;|&'"<>` + "`" + `]+)`)
 
-	ipRe = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	// Match the entire dotted number so a longer build number cannot yield a partial IP.
+	ipRe = regexp.MustCompile(`\b[0-9]+(?:\.[0-9]+){3,}\b`)
+
+	versionHeaderRe  = regexp.MustCompile(`(?im)^[ \t]*(?:user-agent|server|sec-ch-ua(?:-full-version(?:-list)?)?)[ \t]*:[^\r\n]*`)
+	productVersionRe = regexp.MustCompile(`(?i)(?:^|[ \t(;:])[a-z][a-z0-9._+-]*/[0-9]+(?:\.[0-9]+){3,}\b`)
+	quotedVersionRe  = regexp.MustCompile(`"[0-9]+(?:\.[0-9]+){3,}"`)
 
 	domainRe = regexp.MustCompile(`(?i)\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,24})\b`)
 
@@ -59,7 +64,49 @@ func toSet(items ...string) map[string]bool {
 	return m
 }
 
-func StripHostHeader(s string) string { return hostHeaderRe.ReplaceAllString(s, "") }
+// A Referer on the receiving HTTP authority can repeat the sensor address.
+var requestHeadRe = regexp.MustCompile(`(?m)^[A-Z-]+ [^\r\n ]+ HTTP/[0-9.]+\r?\n(?:[^\r\n]+(?:\r?\n|$))*`)
+var refererRe = regexp.MustCompile(`(?im)^([ \t]*referer[ \t]*:[ \t]*)(https?://[^/?#\s]+)`)
+
+func StripHostHeader(s string) string {
+	if refererRe.MatchString(s) {
+		s = requestHeadRe.ReplaceAllStringFunc(s, stripSelfReferer)
+	}
+	return hostHeaderRe.ReplaceAllString(s, "")
+}
+
+func stripSelfReferer(head string) string {
+	hostLine := hostHeaderRe.FindString(head)
+	_, host, ok := strings.Cut(hostLine, ":")
+	if !ok {
+		return head
+	}
+	host = strings.TrimSpace(host)
+	return refererRe.ReplaceAllStringFunc(head, func(field string) string {
+		prefix, raw, _ := strings.Cut(field, ":")
+		ref, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || ref.User != nil {
+			return field
+		}
+		local, err := url.Parse(ref.Scheme + "://" + host)
+		if err != nil || local.User != nil || !strings.EqualFold(ref.Hostname(), local.Hostname()) ||
+			effectivePort(ref) != effectivePort(local) {
+			return field
+		}
+		// Keep the path and query available for nested indicators.
+		return prefix + ": "
+	})
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
 
 var base64BlobRe = regexp.MustCompile(`[A-Za-z0-9+/]{24,}={0,2}`)
 
@@ -204,7 +251,15 @@ func Extract(text string) model.IOCs {
 		}
 	}
 
-	for _, m := range ipRe.FindAllString(text, -1) {
+	// Ignore product versions only in HTTP metadata. The same dotted number
+	// may also appear as a genuine endpoint elsewhere in this request.
+	ipText := versionHeaderRe.ReplaceAllStringFunc(text, func(header string) string {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(header)), "sec-ch-ua") {
+			return quotedVersionRe.ReplaceAllString(header, "")
+		}
+		return productVersionRe.ReplaceAllString(header, " ")
+	})
+	for _, m := range ipRe.FindAllString(ipText, -1) {
 		ip, err := netip.ParseAddr(m)
 		if err != nil || !isPublicIP(ip) || seenIP[m] || len(out.IPs) >= maxItems {
 			continue
